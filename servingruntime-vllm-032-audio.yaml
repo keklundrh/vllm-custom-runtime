@@ -1,0 +1,49 @@
+apiVersion: serving.kserve.io/v1alpha1
+kind: ServingRuntime
+metadata:
+  annotations:
+    openshift.io/display-name: vLLM 0.32 - audio
+  labels:
+    opendatahub.io/dashboard: "true"
+  name: vllm-032-audio
+  namespace: audio-models
+spec:
+  containers:
+  - args:
+    - --port=8080
+    - --served-model-name={{.Name}}
+    - --gpu-memory-utilization=0.85
+    - --max-model-len=8192
+    - --max-num-seqs=64
+    command:
+    - vllm
+    - serve
+    - /mnt/models
+    env:
+    - name: HF_HOME
+      value: /tmp/hf_home
+    - name: TORCHINDUCTOR_CACHE_DIR
+      value: /tmp/inductor
+    - name: XDG_CACHE_HOME
+      value: /tmp/xdg-cache
+    - name: FLASHINFER_WORKSPACE_DIR
+      value: /tmp/flashinfer
+    - name: FLASHINFER_WORKSPACE_BASE
+      value: /tmp/flashinfer
+    - name: HOME
+      value: /tmp
+    image: image-registry.openshift-image-registry.svc:5000/asr-build/vllm-032-audio:v0.32.0
+    name: kserve-container
+    resources:
+      limits:
+        cpu: "4"
+        memory: 16Gi
+        nvidia.com/gpu: "1"
+      requests:
+        cpu: "4"
+        memory: 16Gi
+        nvidia.com/gpu: "1"
+  multiModel: false
+  supportedModelFormats:
+  - autoSelect: true
+    name: vLLM

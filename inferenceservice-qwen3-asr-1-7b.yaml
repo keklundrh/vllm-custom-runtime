@@ -1,0 +1,49 @@
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  annotations:
+    modelFormat: vLLM
+    opendatahub.io/connections: qwen3-asr-1-7b
+    opendatahub.io/genai-use-case: audio
+    opendatahub.io/hardware-profile-name: gpu-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+    opendatahub.io/hardware-profile-resource-version: "40123"
+    opendatahub.io/model-type: generative
+    openshift.io/description: ""
+    openshift.io/display-name: qwen3-asr-1-7b
+    security.opendatahub.io/enable-auth: "false"
+    serving.kserve.io/deploymentMode: Standard
+  finalizers:
+  - inferenceservice.finalizers
+  - odh.inferenceservice.finalizers
+  labels:
+    opendatahub.io/dashboard: "true"
+    opendatahub.io/genai-asset: "true"
+  name: qwen3-asr-1-7b
+  namespace: audio-models
+spec:
+  predictor:
+    automountServiceAccountToken: false
+    deploymentStrategy:
+      type: RollingUpdate
+    imagePullSecrets:
+    - name: qwen3-asr-1-7b
+    maxReplicas: 1
+    minReplicas: 1
+    model:
+      modelFormat:
+        name: vLLM
+      name: ""
+      protocolVersion: v2
+      resources:
+        limits:
+          cpu: "1"
+          memory: 12Gi
+          nvidia.com/gpu: "1"
+        requests:
+          cpu: "1"
+          memory: 12Gi
+          nvidia.com/gpu: "1"
+      runtime: qwen3-asr-1-7b
+      storageUri: oci://image-registry.openshift-image-registry.svc:5000/asr-build/qwen3-asr-1-7b:v1
+    timeout: 30

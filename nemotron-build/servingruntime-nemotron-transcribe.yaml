@@ -1,0 +1,63 @@
+apiVersion: serving.kserve.io/v1alpha1
+kind: ServingRuntime
+metadata:
+  name: vllm-033-nemotron-transcribe
+  namespace: audio-models
+  annotations:
+    openshift.io/display-name: vLLM 0.32 - Nemotron Transcribe
+  labels:
+    opendatahub.io/dashboard: "true"
+spec:
+  multiModel: false
+  supportedModelFormats:
+    - name: vLLM
+      autoSelect: true
+  containers:
+    - name: kserve-container
+      image: image-registry.openshift-image-registry.svc:5000/asr-build/vllm-033-nemotron:v0.33.0
+      command: [vllm, serve, /mnt/models]
+      args:
+        - --port=8080
+        - --served-model-name={{.Name}}
+        - --trust-remote-code
+        - --dtype=bfloat16
+        - --gpu-memory-utilization=0.94
+        - --max-model-len=65536
+        - --max-num-batched-tokens=4096
+        - --max-num-seqs=192
+        - --enable-chunked-prefill
+        - --no-enable-prefix-caching
+        - --use-replayssm
+        - --mamba-backend=flashinfer
+        - --mamba-cache-mode=none
+        - --mm-processor-cache-gb=0
+        - --no-async-scheduling
+        - '--limit-mm-per-prompt={"audio":{"count":6,"length":120000000}}'
+        - '--speculative-config={"method":"mtp","num_speculative_tokens":8}'
+        - --reasoning-parser=nemotron_v3
+        - --trust-request-mm-kwargs
+        - --middleware=nemo.collections.speechlm2.vllm.salm.ctc_serving.ctc_timestamp_middleware
+      env:
+        - name: VLLM_PLUGINS
+          value: nemo_speechlm
+        - name: VLLM_MAX_AUDIO_DECODE_DURATION_S   # default 600s caps audio at 10 min
+          value: "3600"
+        - name: VLLM_MAX_AUDIO_CLIP_FILESIZE_MB
+          value: "180"
+        - name: VLLM_USE_V2_MODEL_RUNNER            # word timestamps need V1 runner
+          value: "0"
+        - name: HF_HOME
+          value: /tmp/hf_home
+        - name: TORCHINDUCTOR_CACHE_DIR
+          value: /tmp/inductor
+        - name: XDG_CACHE_HOME
+          value: /tmp/xdg-cache
+        - name: FLASHINFER_WORKSPACE_DIR
+          value: /tmp/flashinfer
+        - name: FLASHINFER_WORKSPACE_BASE
+          value: /tmp/flashinfer
+        - name: HOME
+          value: /tmp
+      resources:
+        requests: { cpu: "8", memory: 24Gi, nvidia.com/gpu: "1" }
+        limits:   { cpu: "8", memory: 24Gi, nvidia.com/gpu: "1" }
