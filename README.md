@@ -5,7 +5,7 @@ This is not how to canary deploy vLLM alongside supported vLLM. This is simply a
 
 ## Context 
 
-There are 3 ways to get a new version of vLLLM on an RHAI cluster: 
+There are 3 ways to get a new version of vLLM on an RHAI cluster: 
 - Upgrade OpenShift AI or Red Hat AI Enterprise to a newer version 
 - Red Hat AI Inference Server *fast builds*
 - Custom Serving Runtime 
@@ -17,13 +17,13 @@ There are 3 ways to get a new version of vLLLM on an RHAI cluster:
 
 ### RHAII fast builds 
 
-These are Red Hat built versions of vLLM found in the [registry.redhat.io/rhaii-early-access](registry.redhat.io/rhai-early-access) container registry. 
+These are Red Hat built versions of vLLM found in the [registry.redhat.io/rhaii-early-access](https://registry.redhat.io/rhaii-early-access) container registry. 
 
 > **tl;dr** - keep RHAI 3.5 but update vLLM components to supported versions in 3.6
 
 Summary: 
 - [3.6 early access notes](https://docs.redhat.com/en/documentation/red_hat_ai_inference/3.5/html/3.6_early_access_release_notes/index)
-- uses vLLM version 0.28.0 which is in sufficient for the current ask 
+- uses vLLM version 0.28.0 which is insufficient for the current ask 
 - No current RHAII build supports vLLM v0.32+
 
 How this *might* work for you in the future: 
@@ -59,7 +59,7 @@ spec:
       managementState: Managed              
 ```
 
-2. Enable GPU support, if not already using Node Feature Discover and NVIDIA GPU operators 
+2. Enable GPU support, if not already using Node Feature Discovery and NVIDIA GPU operators 
 
  Verify before proceeding: 
 
@@ -77,22 +77,31 @@ Next we will build 2 container images, one for the Serving Runtime and another f
 **The Custom Serving Runtime** 
 
 Let's build the custom runtime using vllm 0.32. The folder [./vllm-audio-build](./vllm-audio-build) has:
-- [./vllm-audio-build/Dockerfil](./vllm-audio-build/Dockerfile) - the Customer Serving Runtime 
-- [./modelcar/Dockerfil](./modelcar/Dockerfile) - a separate folder for the model and the Dockerfile to set it up 
+- [./vllm-audio-build/Dockerfile](./vllm-audio-build/Dockerfile) - the Custom Serving Runtime 
+- [./vllm-audio-build/modelcar/Dockerfile](./vllm-audio-build/modelcar/Dockerfile) - a separate folder for the model and the Dockerfile to set it up 
 
 You will see we are going to use a Qwen model since it's smaller and I only have a L4 available today. Nemotron models will follow the same process but must include the dependencies listed in the hugging face model catalog page. From there, you will need to add runtime dependencies to the Custom Serving Runtime container file. I will find and populate this with a good example. 
 
 The [./vllm-audio-build/Dockerfile](./vllm-audio-build/Dockerfile) is minimal: 
 
-```
-FROM vllm/vllm-openai:v0.32.0
+```docker
+FROM vllm/vllm-openai@sha256:6ee133356d49ed24cee03dd0cda3d3980279a11c107ce3e752c89e76540f41c9
 
 # pin to a specific version for production ie. FROM vllm/vllm-openai@sha256:6ee133356d49ed24cee03dd0cda3d3980279a11c107ce3e752c89e76540f41c9
-RUN pip install --no-cache-dir av scipy soundfile soxr "vllm[audio]" && pip cache purge
+
+# FIPS build nodes: skip pip's truststore SSLContext (see "FIPS-enabled clusters" below)
+ENV PIP_USE_DEPRECATED=legacy-certs
+# FIPS runtime knob: blake3 (vLLM's default multimodal hasher) is not FIPS-approved
+ENV VLLM_MM_HASHER_ALGORITHM=sha256
+
+RUN pip install --no-cache-dir \
+        av scipy soundfile soxr "vllm[audio]" \
+        "opencv-python-headless>=5.1.0.95,<6" && \
+    pip cache purge
 
 ```
 
-> NOTE: `FROM vllm/vllm-openai:v0.32.0` contains all the GPU support we need. 
+> NOTE: the pinned `vllm/vllm-openai` 0.32.0 image contains all the GPU support we need. 
 
 
 **Next, build the Custom Serving Runtime Container** 
@@ -102,7 +111,12 @@ You have options here:
 - build on cluster, use OpenShift registry
 
 
-We're going to build on OpenShift. Log into your cluster using `oc`: 
+We're going to build on OpenShift. Log into your cluster using `oc`, then create the two namespaces this walkthrough uses (skip any that already exist): 
+
+```bash 
+oc new-project asr-build     # BuildConfigs and transient build pods 
+oc new-project audio-models  # ServingRuntime and InferenceService from the steps below 
+```
 
 ```bash
 oc new-build --binary --strategy=docker --name=vllm-032-audio --to=image-registry.openshift-image-registry.svc:5000/asr-build/vllm-032-audio:v0.32.0 -n asr-build
@@ -113,7 +127,7 @@ oc new-build --binary --strategy=docker --name=vllm-032-audio --to=image-registr
 Now, start the build: 
 
 ```bash 
-oc start-build vllm-032-audio -n asr-build --from-file=Dockerfile --follow   
+oc start-build vllm-032-audio -n asr-build --from-dir=./vllm-audio-build --follow   
 ```
 
 You can follow here, or in the build pod that spun up in your asr-build namespace. 
@@ -122,13 +136,65 @@ You can follow here, or in the build pod that spun up in your asr-build namespac
 **Follow the same process for the modelcar image** 
 
 ```bash 
-oc new-build --binary --strategy=docker --name=qwen3-asr-modelcar --to=image-registry.openshift-image-registry.svc:5000/asr-build/qwen3-asr-1.7b:v1 -n asr-build
+oc new-build --binary --strategy=docker --name=qwen3-asr-modelcar --to=image-registry.openshift-image-registry.svc:5000/asr-build/qwen3-asr-1-7b:v1 -n asr-build
 
-oc start-build qwen3-asr-modelcar -n asr-build --from-dir=./modelcar --follow
+oc start-build qwen3-asr-modelcar -n asr-build --from-dir=./vllm-audio-build/modelcar --follow
 
 ```
 
 This will download the model weights straight to your cluster and containerize them for use in the next step. 
+
+## FIPS-enabled clusters
+
+On a FIPS-enabled node, pip's `truststore` SSL context fails to initialize
+(`ssl.SSLError: [CRYPTO] unknown error` before any network access), which
+breaks any on-cluster `oc new-build` that runs `pip install`. Both Dockerfiles
+in this repo set `ENV PIP_USE_DEPRECATED=legacy-certs` so pip falls back to
+its bundled certifi CA store instead of truststore — builds work both
+on-cluster and locally. The runtime image also pins the FIPS-safe
+`opencv-python-headless>=5.1.0.95`: the 4.13.x–5.0.x wheels bundle an OpenSSL
+1.1.1k-FIPS build whose self-test core-dumps the engine on FIPS nodes at
+startup (opencv/opencv-python#1191, fixed upstream in #1288 / 5.1.0.95), and
+sets `VLLM_MM_HASHER_ALGORITHM=sha256` (the default blake3 is not
+FIPS-approved).
+
+One residual risk for on-cluster modelcar builds: the downloader stage's
+`hf download` fetches over TLS with the system OpenSSL. If a FIPS build node
+rejects that too (same `[CRYPTO] unknown error` class), build the modelcar
+locally with the `docker build`/`push` steps below — the runtime stage is
+just a file copy and has no crypto.
+
+### Build locally, push to the cluster registry
+
+The internal registry address (`image-registry.openshift-image-registry.svc:5000`)
+is cluster-internal DNS — a local `docker login` against it fails. Get the
+external route and log in there instead:
+
+```bash
+oc get route -n openshift-image-registry   # note the default-route HOST/PORT
+REG=<that-host:port>
+
+# get a token valid for the registry
+oc whoami -t
+docker login $REG -u $(oc whoami) -p $(oc whoami -t)
+```
+
+Build for the cluster's architecture (this repo's images target amd64 GPUs;
+on an Apple-Silicon Mac the platform flag is mandatory, otherwise Docker
+builds an arm64 image the cluster cannot run):
+
+```bash
+docker build --platform linux/amd64 -t $REG/asr-build/vllm-032-audio:v0.32.0-fips ./vllm-audio-build
+docker push $REG/asr-build/vllm-032-audio:v0.32.0-fips
+
+docker build --platform linux/amd64 -t $REG/asr-build/qwen3-asr-1-7b:v1 ./vllm-audio-build/modelcar
+docker push $REG/asr-build/qwen3-asr-1-7b:v1
+```
+
+If the registry route is TLS-terminating with a self-signed cert, add the
+cluster CA to the local trust store or use `--tls-verify=false` for the push
+(trial clusters only). Point the ServingRuntime's `spec.containers[].image`
+at the same `$REG/asr-build/...` reference.
 
 
 ## Add Custom Serving Runtime to OpenShift AI 
@@ -146,7 +212,7 @@ Next, copy the contents of [./servingruntime-vllm-032-audio.yaml](./servingrunti
 
 Next, deploy the model. Go to the project namespace where you want to deploy models. Typically, I serve my own custom models that **will only be used for a specific project** in that project's namespace. For broader consumption, I keep a models-as-a-service namespace and host models from there. 
 
-Got to `Projects` > select your project > `Deployments` > `Deploy model` > follow instructions, make appropriate selections. In this case: 
+Go to `Projects` > select your project > `Deployments` > `Deploy model` > follow instructions, make appropriate selections. In this case: 
 - Click OCI since we built the model in cluster (oci://image-registry.openshift-image-registry.svc:5000/asr-build/qwen3-asr-1-7b:v1)
 - Give it a name / display name 
 - Model type: Generative AI 
