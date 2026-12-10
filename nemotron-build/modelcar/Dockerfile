@@ -6,6 +6,7 @@
 # host-FIPS auto-detection, so no override is needed here. The ENV below is
 # belt-and-suspenders in case the base ever moves to an Ubuntu image.
 FROM python:3.12-slim AS downloader
+ENV PIP_USE_DEPRECATED=legacy-certs
 RUN pip install --no-cache-dir "huggingface_hub[cli]"
 RUN hf download nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B --local-dir /models
 

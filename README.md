@@ -122,6 +122,14 @@ oc new-project asr-build     # BuildConfigs and transient build pods
 oc new-project audio-models  # ServingRuntime and InferenceService from the steps below 
 ```
 
+The models deploy into `audio-models`, but the images live in the `asr-build` registry — grant the deploying namespace's service account pull access now, before the first deploy:
+
+```bash 
+oc policy add-role-to-user system:image-puller system:serviceaccount:audio-models:default -n asr-build
+```
+
+> Without this grant, the model's init container fails with `Init:ErrImagePull "authentication required"` (see failure #2 in the runbook below). If you deploy from a different namespace, substitute it in both places. 
+
 ```bash
 oc new-build --binary --strategy=docker --name=vllm-032-audio --to=image-registry.openshift-image-registry.svc:5000/asr-build/vllm-032-audio:v0.32.0 -n asr-build
 ```
