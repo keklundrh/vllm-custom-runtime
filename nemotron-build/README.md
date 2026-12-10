@@ -11,8 +11,13 @@ image must be vLLM 0.33.0 (`vllm/vllm-openai:v0.33.0`, official, on Docker
 Hub) — NOT 0.32. vLLM 0.33.0 is also on PyPI with torch==2.14.0.
 
 ## Files
-- `Dockerfile` — runtime: vllm-openai:v0.33.0 + NeMo Speech main @ commit
-  `1c6881fb35a8ee773dc7864460873b3ae83aa5be` (2026-12-03) + card's av/opencv pins
+- `Dockerfile` — runtime: vllm-openai@sha256:91ee972a… (v0.33.0, amd64 digest)
+  + NeMo Speech main @ commit
+  `1c6881fb35a8ee773dc7864460873b3ae83aa5be` (2026-12-03) + FIPS fixes:
+  `OPENSSL_FORCE_FIPS_MODE=0` (the critical one for on-cluster builds),
+  `PIP_USE_DEPRECATED=legacy-certs`, `VLLM_MM_HASHER_ALGORITHM=sha256`,
+  `opencv-python-headless>=5.1.0.95,<6` (see main README FIPS section —
+  4.13.x–5.0.x wheels core-dump on FIPS hosts)
 - `Dockerfile.modelcar` — ~68 GB BF16 weights (FP8 variant for L40S: swap the hf download)
 - `servingruntime-nemotron-transcribe.yaml` — card-specified flags
   (ReplaySSM, MTP8, CTC middleware, hour-long audio env), image ref
@@ -56,3 +61,13 @@ oc apply -f servingruntime-nemotron-transcribe.yaml -n audio-models
 5. `pip install -e .` for the plugin: editable installs in images are
    acceptable but a normal install would be more robust; kept editable to
    mirror the card exactly.
+6. FIPS: the Dockerfile carries the same FIPS fixes as the qwen runtime.
+   `OPENSSL_FORCE_FIPS_MODE=0` is the one that actually unblocks on-cluster
+   builds on FIPS nodes (Ubuntu 24.04 base OpenSSL auto-FIPS — main README
+   FIPS section / LP #2141933); `legacy-certs` is belt-and-suspenders, the
+   opencv `>=5.1.0.95,<6` pin + `VLLM_MM_HASHER_ALGORITHM=sha256` cover the
+   serve-time selftest crash. NOT build-verified — the `[asr,vllm]` NeMo
+   dep tree may resolve different transitive versions than the qwen stack
+   did; the smoke test's `import cv2` + opencv assert is the tripwire.
+   The modelcar's downloader stage runs Debian `python:3.12-slim`, whose
+   OpenSSL has no host-FIPS auto-detection — no override needed there.
