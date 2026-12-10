@@ -2,6 +2,9 @@
 # NOTE: serves ONLY on H100/H200/A100-80GB-class GPUs. FP8 checkpoint
 # (NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-FP8, ~34 GB) for L40S — swap the
 # hf download below if targeting L40S.
+# Downloader stage runs Debian python:3.12-slim — its OpenSSL has no
+# host-FIPS auto-detection, so no override is needed here. The ENV below is
+# belt-and-suspenders in case the base ever moves to an Ubuntu image.
 FROM python:3.12-slim AS downloader
 RUN pip install --no-cache-dir "huggingface_hub[cli]"
 RUN hf download nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B --local-dir /models

@@ -89,7 +89,11 @@ FROM vllm/vllm-openai@sha256:6ee133356d49ed24cee03dd0cda3d3980279a11c107ce3e752c
 
 # pin to a specific version for production ie. FROM vllm/vllm-openai@sha256:6ee133356d49ed24cee03dd0cda3d3980279a11c107ce3e752c89e76540f41c9
 
-# FIPS build nodes: skip pip's truststore SSLContext (see "FIPS-enabled clusters" below)
+# FIPS build nodes: REQUIRED — see "FIPS-enabled clusters" below. Ubuntu
+# 24.04's OpenSSL auto-activates FIPS mode on FIPS hosts and every SSL
+# context creation then fails with SSLError(524325, '[CRYPTO] unknown error').
+ENV OPENSSL_FORCE_FIPS_MODE=0
+# pip: use its bundled certifi store instead of truststore (harmless elsewhere)
 ENV PIP_USE_DEPRECATED=legacy-certs
 # FIPS runtime knob: blake3 (vLLM's default multimodal hasher) is not FIPS-approved
 ENV VLLM_MM_HASHER_ALGORITHM=sha256
@@ -146,23 +150,48 @@ This will download the model weights straight to your cluster and containerize t
 
 ## FIPS-enabled clusters
 
-On a FIPS-enabled node, pip's `truststore` SSL context fails to initialize
-(`ssl.SSLError: [CRYPTO] unknown error` before any network access), which
-breaks any on-cluster `oc new-build` that runs `pip install`. Both Dockerfiles
-in this repo set `ENV PIP_USE_DEPRECATED=legacy-certs` so pip falls back to
-its bundled certifi CA store instead of truststore — builds work both
-on-cluster and locally. The runtime image also pins the FIPS-safe
+Two separate FIPS problems hit builds and serving on FIPS-enabled nodes. Both
+Dockerfiles in this repo carry the fixes; build and serve work on FIPS hosts
+and locally.
+
+**1. On-cluster builds fail at `pip install` with
+`SSLError(524325, '[CRYPTO] unknown error (_ssl.c:3026)')`** — the whole
+build dies with `error: build error: ... while running runtime`.
+
+Root cause: the vllm-openai images are Ubuntu 24.04-based, and Ubuntu's
+OpenSSL 3.0.13-0ubuntu2+ auto-detects the host kernel's FIPS mode
+(`/proc/sys/crypto/fips_enabled`, which is visible inside every container) and
+tries to activate the FIPS provider (LP #2056593). Container images don't ship
+the `fips.so` module, so *every* SSL context creation fails before any network
+I/O — pip, git, curl, anything TLS (LP #2141933). The error decodes as
+`common libcrypto routines:provider_init:reason(524325)`, reason 524325 in the
+CRYPTO lib; Python's ssl module prints it as `[CRYPTO] unknown error` because
+that reason code is not in its error-name tables.
+
+Why `PIP_USE_DEPRECATED=legacy-certs` alone does NOT fix it: that knob changes
+which CA store pip uses (certifi bundle vs system truststore). The failure is
+one layer below, in OpenSSL provider init at `SSLContext` construction —
+before pip ever picks a CA source. Both Dockerfiles therefore set
+
+```docker
+ENV OPENSSL_FORCE_FIPS_MODE=0
+```
+
+Ubuntu's patched OpenSSL honors this env var (via `secure_getenv`) and skips
+the kernel-FIPS auto-activation; `legacy-certs` is kept as a harmless
+extra. The runtime images also pin the FIPS-safe
 `opencv-python-headless>=5.1.0.95`: the 4.13.x–5.0.x wheels bundle an OpenSSL
 1.1.1k-FIPS build whose self-test core-dumps the engine on FIPS nodes at
 startup (opencv/opencv-python#1191, fixed upstream in #1288 / 5.1.0.95), and
-sets `VLLM_MM_HASHER_ALGORITHM=sha256` (the default blake3 is not
+set `VLLM_MM_HASHER_ALGORITHM=sha256` (the default blake3 is not
 FIPS-approved).
 
 One residual risk for on-cluster modelcar builds: the downloader stage's
-`hf download` fetches over TLS with the system OpenSSL. If a FIPS build node
-rejects that too (same `[CRYPTO] unknown error` class), build the modelcar
-locally with the `docker build`/`push` steps below — the runtime stage is
-just a file copy and has no crypto.
+`hf download` fetches over TLS with the system OpenSSL. That stage uses
+Debian `python:3.12-slim`, whose OpenSSL has no host-FIPS auto-detection, so
+it is unaffected; if the base ever moves to Ubuntu, add the same
+`OPENSSL_FORCE_FIPS_MODE=0` there.
+
 
 ### Build locally, push to the cluster registry
 
@@ -299,6 +328,18 @@ Practical rule for any future model on this runtime: the model card almost never
 5. External URL returns OpenShift "not accessible" HTML
    → no Route exists (RawDeployment doesn't auto-create one):
      `oc expose svc/<isvc>-predictor -n <ns> --name=<name> --port=8080`
+6. On-cluster build dies at pip install:
+   "Could not fetch URL https://pypi.org/simple/...:
+    SSLError(524325, '[CRYPTO] unknown error (_ssl.c:3026)')"
+   → FIPS-enabled build node + Ubuntu 24.04 base image: Ubuntu OpenSSL
+     auto-activates its FIPS provider on kernel fips_enabled=1 but the image
+     ships no fips.so — every SSL context creation fails pre-network
+     (LP #2141933; details in the FIPS section above).
+   → fix: `ENV OPENSSL_FORCE_FIPS_MODE=0` in the Dockerfile (already set
+     here). `PIP_USE_DEPRECATED=legacy-certs` does NOT fix it — the failure
+     is in OpenSSL provider init, not pip's CA path.
+   → affects ANY TLS tool in the build (pip, git, curl), and the same env
+     var applies at serve time.
 
 ### Known quirks
 - The deploy wizard creates: (a) an empty Opaque secret named after the
